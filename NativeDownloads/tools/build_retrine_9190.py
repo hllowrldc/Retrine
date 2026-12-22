@@ -10,6 +10,7 @@ import subprocess
 import struct
 import sys
 import tempfile
+import time
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -201,6 +202,40 @@ def require_separate_output(source, output):
         raise ValueError("Input and output IPA must be separate files")
 
 
+def zip_date_time(path):
+    local = time.localtime(path.lstat().st_mtime)
+    date_time = local[:6]
+    if date_time[0] < 1980:
+        return (1980, 1, 1, 0, 0, 0)
+    if date_time[0] > 2107:
+        return (2107, 12, 31, 23, 59, 58)
+    return date_time
+
+
+def write_app_member(result, name, path):
+    mode = path.lstat().st_mode
+    if path.is_symlink():
+        entry = ZipInfo(name, zip_date_time(path))
+        entry.compress_type = ZIP_DEFLATED
+        entry.create_system = 3
+        entry.external_attr = mode << 16
+        result.writestr(entry, os.readlink(path))
+    elif path.is_dir():
+        entry = ZipInfo(name.rstrip("/") + "/", zip_date_time(path))
+        entry.compress_type = ZIP_DEFLATED
+        entry.create_system = 3
+        entry.external_attr = (mode << 16) | 0x10
+        result.writestr(entry, b"")
+    else:
+        entry = ZipInfo(name, zip_date_time(path))
+        entry.compress_type = ZIP_DEFLATED
+        entry.create_system = 3
+        entry.external_attr = mode << 16
+        entry.file_size = path.stat().st_size
+        with path.open("rb") as src, result.open(entry, "w") as dest:
+            shutil.copyfileobj(src, dest)
+
+
 def publish(source, output, replacements, check_host):
     require_separate_output(source, output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -213,20 +248,17 @@ def publish(source, output, replacements, check_host):
                 for name, path in app_members(source):
                     if name in replacements:
                         continue
-                    if path.is_symlink():
-                        entry = ZipInfo(name)
-                        entry.external_attr = path.lstat().st_mode << 16
-                        result.writestr(entry, os.readlink(path))
-                    else:
-                        result.write(path, name)
+                    write_app_member(result, name, path)
             else:
                 with ZipFile(source) as original:
                     for member in original.infolist():
                         if member.filename not in replacements:
+                            if member.date_time[0] < 1980:
+                                member.date_time = (1980, 1, 1, 0, 0, 0)
                             with original.open(member) as src, result.open(member, "w") as dest:
                                 shutil.copyfileobj(src, dest)
             for name, path in replacements.items():
-                result.write(path, name)
+                write_app_member(result, name, path)
         with ZipFile(staged) as check:
             if len(check.namelist()) != len(set(check.namelist())):
                 raise ValueError("Duplicate ZIP members are not supported")

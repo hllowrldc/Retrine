@@ -40,6 +40,14 @@ class StagedPackaging(unittest.TestCase):
                 self.package(umask=mask)
                 self.assertEqual(self.ipa.stat().st_mode & 0o777, expected)
 
+    def test_published_archive_normalizes_pre_1980_timestamps(self):
+        os.utime(self.app / "Info.plist", (0, 0))
+        os.utime(self.app / "Spotify", (0, 0))
+        self.package()
+        with ZipFile(self.ipa) as archive:
+            for member in archive.infolist():
+                self.assertGreaterEqual(member.date_time[0], 1980)
+
     @unittest.skipUnless(SOURCE.is_file(), "requires a supported decrypted Spotify IPA via RETRINE_TEST_IPA")
     def test_retrine_dylib_replacement_is_executable_in_archive_and_app(self):
         with ZipFile(SOURCE) as source:
